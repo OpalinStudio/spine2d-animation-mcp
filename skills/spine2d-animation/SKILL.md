@@ -1,6 +1,6 @@
 ---
 name: spine2d-animation
-description: Directs high-craft Spine 4.3 skeletal rigging and 2D game animation using the spine2d-mcp server. Enforces art readiness checks, animation-ready IK/physics/mesh rigs, multi-pass pose-to-pose animation (blocking, Bezier spacing, overlapping action, squash and stretch, secondary motion), visual inspection via official spine-webgl contact sheets and onion-skin bone trails, and runtime verification. Use whenever creating, rigging, animating, polishing, reviewing, or exporting Spine 2D characters, creatures, props, or slot symbols.
+description: Directs high-craft Spine 4.3 skeletal rigging and 2D game animation using the spine2d-mcp server. Enforces art readiness checks, animation-ready IK/physics/mesh rigs, multi-pass pose-to-pose animation, independent high-res visual QA review by a fresh subagent, and runtime verification. Use automatically whenever creating, rigging, animating, fixing, polishing, reviewing, or exporting any Spine 2D / skeletal character, creature, prop, or slot symbol animation (idle, walk, run, win, attack, jump, loop) or whenever calling spine2d MCP tools.
 ---
 
 # Spine 2D High-Craft Animation Playbook (`spine2d-mcp`)
@@ -9,12 +9,12 @@ A valid Spine JSON is **not** a good animation. This skill turns `spine2d-mcp` i
 
 ## Non-Negotiable Rules
 
-1. **See every change with the official runtime.** Never judge an animation from JSON numbers or from a GIF you cannot watch. After every meaningful pass, call `runtime_render` with `format="sheet"` (to judge silhouettes & poses) and `format="onion"` with `track_bones` (to judge arcs & frame spacing). Do **not** rely on `render_preview` for review (it ignores IK, physics, clipping, and constraints).
-2. **Never rig broken art.** Run `check_art` on the parts folder before rigging and `check_art(skeleton=...)` after rigging. Fix `hard_edges` and `fragments` with `clean_art`; regenerate or flag parts with `frayed_edges`, `light_fringe`, `soft_art`, or `joint_gap`.
+1. **Verify visually with the official runtime + QA subagent.** Never judge an animation from JSON numbers or from a GIF you cannot watch. Once the animation is assembled, render a large key-pose `sheet` (`columns=2, width=512`) and an extreme-pose `debug=True` PNG (`width=768`), and run the independent QA subagent before delivering. Do **not** rely on `render_preview` (it ignores IK, physics, clipping, and constraints).
+2. **Never rig broken art (new art only).** When rigging new or unverified parts, run `check_art` before and after rigging (`clean_art` for `hard_edges`/`fragments`). Skip `check_art` when adding animations to an already-verified rig.
 3. **Never deliver linear or timid motion.** Every moving bone segment needs intentional easing (`curve`) unless true constant velocity is required (planted foot stance, wheel, conveyor). Move the **whole body** (pelvis/torso weight shift, counter-rotation, head lag, arms, loose parts) — avoid `timid_motion` where only one limb twitches on a frozen mannequin.
-4. **Respect Spine's coordinate system.** Y-up, bone-local transforms, counter-clockwise degrees. Bone timeline values are **offsets from setup pose**; scale is a **multiplier** (`1.0` = setup). Bone scale axes follow the **bone's orientation** (on a bone pointing up at `rotation: 90`, `scaleX` is vertical).
-5. **Measure what stills hide.** Use `analyze_animation` and `runtime_sample` to verify loop seams, pops, foot slide, ground speed, IK target reach (`distance == 0`), and overlay entry jumps.
-6. **Report honestly.** Always report measured metrics (`analyze_animation`, `runtime_sample`, `runtime_validate`) and explicitly state what was **not** tested (in-engine feel, full-speed playback, target device sizes). Never claim "no issues" from stills alone.
+4. **Respect Spine's coordinate system & joints.** Y-up, bone-local transforms, counter-clockwise degrees. Bone timeline values are **offsets from setup pose**; scale is a **multiplier** (`1.0` = setup). Bone scale axes follow the **bone's orientation** (on a bone pointing up at `rotation: 90`, `scaleX` is vertical). Keep `translate` keys on `root`/`hips`/`pelvis` and IK targets — use `rotate` on articulated child bones (`head`, `neck`, `torso`, limbs) so parts never detach.
+5. **Measure what stills hide.** Always run `analyze_animation` before QA; use `runtime_sample` when checking walk/run `foot_slide`, IK reach, or track-layer transitions.
+6. **Report honestly.** Always report measured metrics (`analyze_animation`, `runtime_validate`) and the QA subagent verdict; state what was **not** tested (in-engine feel, full-speed playback).
 
 ---
 
@@ -46,85 +46,63 @@ Before creating keys, lock down five decisions (ask the user only if genuinely a
 
 ---
 
-## Phase 1 — Inspect Art & Rig
+## Phase 1 — Inspect Rig (and Art Only if New)
 
-1. **Art audit (new or unverified art):**
-   - `check_art(images=<dir>)` → inspect the returned annotated sheet.
-   - `clean_art(images=<dir>, out_dir=...)` for `hard_edges` and `fragments`.
-   - For `frayed_edges`, `light_fringe`, `soft_art`, or `joint_gap`: follow [references/art-and-rig-prep.md](references/art-and-rig-prep.md).
+1. **Art audit (only for new or unverified art):**
+   - `check_art(images=<dir>)` → `clean_art` for `hard_edges`/`fragments`; for other warnings see [references/art-and-rig-prep.md](references/art-and-rig-prep.md).
+   - Once rigged, run `check_art(skeleton=skeleton)` to catch `joint_gap`.
 2. **Skeleton audit:**
-   - `inspect_skeleton(skeleton, section="summary")` to map bones, slots/draw order, constraints, skins, events, and existing animations.
-   - `runtime_render(skeleton, output=..., format="png", debug=True, background=<bg>)` to visually inspect actual joint pivots, bone directions, meshes, and clipping masks.
-   - `check_art(skeleton=skeleton)` to catch `joint_gap` (holes opening when limbs bend) and upscaled attachments.
+   - `inspect_skeleton(skeleton, section="summary")` to map bones, hierarchy, slots/draw order, constraints, skins, events, and existing animations.
+   - If the rig is new or unfamiliar, render `runtime_render(skeleton, output=..., format="png", width=768, debug=True, background=<bg>)` to verify joint pivots and hierarchy.
 3. **Upgrade the rig before animating (if allowed and needed):**
-   - **2-bone limbs with IK** (`add_ik_constraint(..., create_target=True)`): pass `orient_to_child=True` if the last limb bone has length 0 so Spine solves for the real tip. Verify `bend_positive` matches knee/elbow bend direction (`bend_positive=False` for forward knees when facing `+x`).
-   - **Physics on loose parts** (`add_physics_constraint` on hair, ears, cape, tail, coat, belly) — see tuning table in [references/acting-and-timing.md](references/acting-and-timing.md).
-   - **Weighted meshes** (`add_mesh_attachment(..., mode="grid", weight_bones=[...])`) where limbs, tails, or cloth must bend smoothly without hard breaks.
+   - **2-bone limbs with IK** (`add_ik_constraint(..., create_target=True)`): pass `orient_to_child=True` if the last limb bone has length 0. Verify `bend_positive` matches knee/elbow bend direction (`bend_positive=False` for forward knees when facing `+x`).
+   - **Physics on loose parts** (`add_physics_constraint` on hair, ears, cape, tail, coat, belly) — see [references/acting-and-timing.md](references/acting-and-timing.md).
+   - **Weighted meshes** (`add_mesh_attachment(..., mode="grid", weight_bones=[...])`) where limbs, tails, or cloth must bend smoothly.
    - **4.3 Sliders** (`add_slider`) for reusable facial expressions / pose blends.
 
 ---
 
-## Phase 2 — Multi-Pass Animation Workflow
+## Phase 2 — Fast, High-Craft Animation Workflow
 
-Never try to nail poses, curves, overlap, and polish in a single blind dump of keys. Work in four disciplined passes:
+Work in three lean passes (no redundant intermediate renders):
 
-### Pass 1: Block Storytelling Poses (`stepped`)
-- Identify the 3–6 **storytelling poses** first (e.g. Ready → Anticipation → Extreme/Contact → Hold/Follow-through → Overshoot → Ready).
-- Key them with `set_keyframes(..., keys=[..., {"curve": "stepped"}])` — or seed a locomotion/symbol base with `generate_animation` and immediately inspect it.
-- Keep keys minimal and clean (no baked per-frame key soup).
-- **Visual gate:**
-  `runtime_render(skeleton, output=..., format="sheet", animation=<anim>, times=[<key pose times>], background=<bg>)`
-- **Check:** Is every pose readable as a pure silhouette? Does the line of action flow through pelvis → chest → head → acting limb? Are joints intact with no detachment or unintended clipping? Fix poses here before splining.
-
-### Pass 2: Timing, Curves & Arcs (Spline Pass)
-- Replace `"stepped"` with deliberate easing presets or cubic-bezier `[x1, y1, x2, y2]` (see [references/acting-and-timing.md](references/acting-and-timing.md)):
-  - **Into impact / strike / fall:** `easeIn` / `easeInCubic` / `easeInQuad` (accelerates into force)
-  - **Out of impact / takeoff / snap:** `easeOut` / `easeOutCubic` / `easeOutQuint` (fast launch, smooth deceleration)
+### Pass 1: Key Poses, Curves & Arcs
+- Identify 3–6 **storytelling poses** (e.g. Ready → Anticipation → Extreme/Contact → Follow-through/Overshoot → Ready) and key them **directly with intentional easing** via `set_keyframes` — or seed a locomotion/symbol base with `generate_animation` and refine it. Keep keys minimal (no baked per-frame key soup).
+- Easing choices (see [references/acting-and-timing.md](references/acting-and-timing.md)):
+  - **Into impact / strike / fall:** `easeIn` / `easeInCubic` / `easeInQuad`
+  - **Out of impact / takeoff / snap:** `easeOut` / `easeOutCubic` / `easeOutQuint`
   - **Cycles, breathing, settles:** `easeInOutSine` / `easeInOut` / `smooth`
-  - **Pops, UI, snappy recoil:** `easeOutBack` (overshoot built in)
+  - **Pops, UI, snappy recoil:** `easeOutBack`
   - **Constant-speed ground contact (planted IK foot):** `linear`
-- **Build real arcs:** Rotations produce arcs naturally; for translations (hips, IK feet, floating props), split `translatex` and `translatey` onto separate timelines with different curves (`translatex` linear + `translatey` `easeOut` then `easeIn` = true parabola).
-- **Add volume-preserving squash & stretch** on impacts, launches, and peaks: always keep `scaleX * scaleY ≈ 1.0` (e.g. `1.18` and `0.85`).
-- **Visual gate:**
-  `runtime_render(skeleton, output=..., format="onion", animation=<anim>, track_bones=[<head, hands, feet, weapon_tip>], warmup=<1 if physics loop else 0>, background=<bg>)`
-- **Check:** Are bone paths smooth curves (no sharp kinks)? Do frame dots bunch up at cushions/peaks and stretch wide across fast actions?
+- **Build real arcs:** Rotations arc naturally; for translations (`hips`, IK feet, floating props), split `translatex` and `translatey` with different curves (`translatex` linear + `translatey` `easeOut` then `easeIn` = parabola).
+- **Volume-preserving squash & stretch** on impacts/peaks: keep `scaleX * scaleY ≈ 1.0` (e.g. `1.18` and `0.85`).
 
-### Pass 3: Overlap, Secondary Motion & Exaggeration (Polish Pass)
-This is what separates amateur rigging from production game animation:
+### Pass 2: Overlap, Secondary Motion & Polish
+1. **Overlapping action:** Cascade delays down spine/limb chains with `offset_keys` (`wrap=True` for loops, `wrap=False` for one-shots, `stagger=0.035`–`0.04`).
+2. **Anti-twinning:** Offset one side of paired limbs by `0.03`–`0.08 s` and scale amplitude slightly (`scale_keys(..., factor=0.85)`).
+3. **Readability & alive holds:** Amplify the main acting chain if timid (`scale_keys(..., factor=1.25)`), and keep 2–5% drift/breathing during holds.
+4. **Details when needed:** `set_draw_order_keys`, `add_event_keys` (footfalls/impacts/VFX), slot swaps hidden in fast frames, and track `1+` layers (`blink`, `hit_flash`).
 
-1. **Break simultaneous stops (Overlapping Action):**
-   - Cascade delays down every limb/spine chain with `offset_keys`:
-     - Loops (`wrap=True`): `offset_keys(skeleton, anim, offset=0, bones=["torso", "chest", "head"], stagger=0.04, wrap=True)`
-     - One-shots (`wrap=False`): `offset_keys(skeleton, anim, offset=0, bones=["arm_r", "forearm_r", "hand_r"], stagger=0.035, wrap=False)`
-2. **Break symmetry (Anti-Twinning):**
-   - Never let left and right limbs mirror identically on the exact same frames unless it is a deliberate symmetrical jump/clap. Shift one side by `0.03`–`0.08 s` (`offset_keys`) and scale its amplitude slightly (`scale_keys(..., factor=0.85)`).
-3. **Push readability (Exaggeration):**
-   - Game characters are small on screen. If silhouettes look timid on the sheet, amplify the main acting chain with `scale_keys(skeleton, anim, factor=1.25, bones=[...], timelines=["rotate"])`, and soften secondary chains (`factor=0.7`–`0.85`) so the eye knows where to look.
-4. **Eliminate dead holds:**
-   - During any hold (`0.07`–`0.15 s` hit-stop or pause), keep 2–5% drift, breathing, or physics settle — never a completely frozen silhouette.
-5. **Layer polish details:**
-   - `set_draw_order_keys` when limbs/weapons cross in front or behind the torso (use `folder_slots` in 4.3 for independent draw-order folders).
-   - `add_event_keys` on exact footfalls, impact frames, VFX spawns, and audio cues.
-   - Slot swaps (`kind="slot", timeline="attachment"`) for hand poses or mouth/eye shapes — always hide swaps inside a fast motion frame or smoke/smear sequence.
-   - Layer independent actions (`blink`, `hit_flash`, `aim`) as separate animations played on track `1+` instead of baking them into every clip.
+### Pass 3: QA Gate (Analyze → Visual QA Subagent → Fix)
 
-### Pass 4: Critique Loop (Analyze → Look → Fix → Repeat)
+Run this verification loop once Pass 2 is complete:
 
-Run this exact verification loop after Pass 3 and repeat until clean:
-
-1. **Quantitative review:**
+1. **Quantitative check:**
    `analyze_animation(skeleton, animation=<anim>, ground_bones=[<foot IK targets if walk/run>])`
-   - Fix every `error` and `warning` (`loop_pop`, `loop_gap`, `linear_motion`, `dead_keys`, `pop`, `foot_slide`).
-   - Review every `info` (`loop_hitch`, `twinning`, `no_overlap`, `squash_volume`, `dead_hold`, `timid_motion`) — fix unless intentionally stylized, and if kept, justify why.
-   - Use [references/anti-patterns.md](references/anti-patterns.md) for the exact repair per code.
-2. **Visual review (full sheet + onion):**
-   - `runtime_render(..., format="sheet", background=<game_bg>, warmup=<1 if loop+physics else 0>)`
-   - `runtime_render(..., format="onion", track_bones=[<key extremities>], background=<game_bg>, warmup=<1 if loop+physics else 0>)`
-   - Inspect every cell of the sheet for: silhouette clarity, joint gaps, limb stretch/locking, draw order errors, glow visibility on `<game_bg>`.
-3. **IK & Overlay checks (when applicable):**
-   - **IK reach:** `runtime_sample` on the end bone and its IK target — confirm distance is `~0` (no hyper-extended locked knee/elbow).
-   - **Transitions (`A -> B`):** `runtime_render(animation=A, overlays=[{"track": 0, "animation": B, "start": <t>, "loop": True, "mix": 0.2}], duration=<d>, format="sheet", background=<game_bg>)` — ensure no weird intermediate twist or pop.
-   - **One-shot layers on Track 1+:** Never review a track layer alone! Test it **over its base loop** at 2–3 different `start` times using `overlays=[{"track": 1, "animation": <layer>, "start": t, "mix_out": 0.2}]` and measure the entry jump with `runtime_sample`. If an arm leaves an IK target, key the **IK constraint mix `1 -> 0 -> 1`** rather than yanking the IK target across the body.
+   - Fix every `error` and `warning` (`loop_pop`, `loop_gap`, `linear_motion`, `dead_keys`, `pop`, `foot_slide`), and obvious `info` issues (`twinning`, `no_overlap`, `timid_motion`). See [references/anti-patterns.md](references/anti-patterns.md) if needed.
+2. **Independent Visual QA Subagent (mandatory before delivery):**
+   - Render two large, readable QA images (never rely only on tiny 6-column sheets):
+     - Key-pose sheet: `runtime_render(..., format="sheet", times=[<4-6 key pose times>], columns=2, width=512, background=<game_bg>, warmup=<1 if loop+physics else 0>)`
+     - Extreme-pose rig overlay: `runtime_render(..., format="png", time=<most extreme pose time>, width=768, debug=True, background=<game_bg>, warmup=<1 if loop+physics else 0>)`
+   - Spawn a **fresh, independent QA subagent** running on **Gemini 4 Neon (`thought_level: "high"`)**:
+     - If you are already on Antigravity `gemini-4-neon` (High): call your native read-only subagent (`invoke_subagent`, `TypeName="research"`, `Model="inherit"`, `Role="Spine Visual QA"`).
+     - If you are on another provider/model (e.g. Claude, Codex, or another Gemini model): use `delegate_task` targeting `providerInstanceId: "antigravity"`, `model: "gemini-4-neon"`, `options: {"thought_level": "high"}`.
+   - Give the QA subagent **only** the image file paths and animation name, with this exact mandate:
+     > Inspect the rendered images pixel-by-pixel with fresh eyes. Explicitly check and report on each junction: head↔neck, torso↔hips, hips↔legs, shoulders↔arms, limbs/props attachment, draw order, clipping, and deformed silhouettes. Reply `PASS` only if zero obvious visual defects exist; otherwise reply `FAIL` with a bullet list of each defect (body part, pose/time, and exact visual issue).
+   - If the QA subagent returns `FAIL`: fix every reported issue directly in the animation/rig, re-render the two QA images, and run **one** fresh re-check (cap at 2 QA rounds total to keep iteration fast; if anything remains, report it clearly to the user).
+3. **Optional deep checks (only when relevant):**
+   - **Complex arcs:** `runtime_render(..., format="onion", track_bones=[...])` for walk/run/jump/weapon swings.
+   - **IK reach / transitions / Track 1+ layers:** `runtime_sample` or `runtime_render(..., overlays=[...])` only when debugging stretched IK, `A -> B` transitions, or Track 1+ overlays.
 
 ---
 
@@ -133,6 +111,7 @@ Run this exact verification loop after Pass 3 and repeat until clean:
 Before handing back to the user, verify and produce the requested deliverables:
 
 - [ ] `runtime_validate(skeleton, atlas=...)` passes cleanly with zero missing regions or runtime errors.
+- [ ] Independent Visual QA subagent (Gemini 4 Neon High) inspected the 512px key-pose sheet + 768px `debug=True` frame and returned `PASS` (or remaining issues explicitly reported).
 - [ ] All animations tested on the game's actual background color (mandatory if any slot uses `additive` blend).
 - [ ] If replacing an existing game animation: duration and event names/timings preserved unless explicitly changed.
 - [ ] Deliverables generated as requested:
